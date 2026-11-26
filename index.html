@@ -118,6 +118,7 @@ ol{padding-left:20px;margin:6px 0}
       <label class="chk"><input type="checkbox" id="optGrid" checked>画素の格子を表示（8倍以上）</label>
       <label class="chk"><input type="checkbox" id="optSnap" checked>クリックを画素の中心に合わせる</label>
       <label class="chk"><input type="checkbox" id="optLoupe" checked>ルーペを表示（点を選ぶとき・校正円）</label>
+      <label class="chk"><input type="checkbox" id="optLoupePin" checked>ルーペを止めて、その中でクリックして決める</label>
       <div class="row"><span class="k">ルーペの倍率（1画素の大きさ）</span><span class="v" id="loupeMagVal">12px</span></div>
       <input type="range" id="loupeMag" min="4" max="30" step="1" value="12">
     </fieldset>
@@ -314,7 +315,7 @@ document.querySelectorAll('.tab').forEach(btn=>btn.addEventListener('click',()=>
 const S={
   img:null,imgName:'',W:0,H:0,orig:null,proc:null,procCtx:null,procData:null,
   v:{s:1,ox:0,oy:0},
-  smooth:false,grid:true,snap:true,loupe:true,loupeMag:12,hoverType:'mouse',
+  smooth:false,grid:true,snap:true,loupe:true,loupeMag:12,loupePin:true,lp:null,hoverType:'mouse',
   adj:{black:0,white:255,gamma:1},
   mode:'measure',pending:[],hover:null,
   circles:{},moonD:3474.8,
@@ -361,7 +362,7 @@ function openMain(file){
     S.orig=octx.getImageData(0,0,S.W,S.H).data;
     S.proc=document.createElement('canvas');S.proc.width=S.W;S.proc.height=S.H;
     S.procCtx=S.proc.getContext('2d');S.procData=S.procCtx.createImageData(S.W,S.H);
-    S.pending=[];S.selected=null;
+    S.pending=[];S.selected=null;S.lp=null;
     $('#imgInfo').textContent=`${file.name}（${S.W}×${S.H} 画素）`;
     applyAdjust();fitView();updateCalib();
   });
@@ -391,13 +392,14 @@ $('#adjReset').onclick=()=>{S.adj={black:0,white:255,gamma:1};syncAdjUI();applyA
 $('#optSmooth').onchange=e=>{S.smooth=e.target.checked;requestRender();};
 $('#optGrid').onchange=e=>{S.grid=e.target.checked;requestRender();};
 $('#optSnap').onchange=e=>{S.snap=e.target.checked;requestRender();};
-$('#optLoupe').onchange=e=>{S.loupe=e.target.checked;requestRender();};
+$('#optLoupe').onchange=e=>{S.loupe=e.target.checked;unpinLoupe();requestRender();};
+$('#optLoupePin').onchange=e=>{S.loupePin=e.target.checked;unpinLoupe();};
 $('#loupeMag').addEventListener('input',e=>{S.loupeMag=+e.target.value;$('#loupeMagVal').textContent=S.loupeMag+'px';requestRender();});
 $('#showMeas').onchange=e=>{S.showMeas=e.target.checked;requestRender();};
 
 // ---- modes ----
-document.querySelectorAll('input[name=mode]').forEach(r=>r.addEventListener('change',()=>{S.mode=r.value;S.pending=[];updateModeUI();requestRender();}));
-function updateModeUI(){$('#modeHint').textContent=HINTS[S.mode];view.style.cursor=S.mode==='pan'?'grab':(S.mode==='circle'||S.mode==='overlay')?'move':'crosshair';}
+document.querySelectorAll('input[name=mode]').forEach(r=>r.addEventListener('change',()=>{S.mode=r.value;S.pending=[];S.lp=null;updateModeUI();requestRender();}));
+function updateModeUI(){$('#modeHint').textContent=HINTS[S.mode]+(S.img&&pinMode()?(S.lp?'　▶ ルーペの中をクリックして決定（矢印キーで1画素・Shift+矢印で5画素・Enterで決定・Escで閉じる）':'　▶ まず大まかにクリックすると、ルーペがその場所で止まります'):'');view.style.cursor=S.mode==='pan'?'grab':(S.mode==='circle'||S.mode==='overlay')?'move':'crosshair';}
 
 // ---- calibration ----
 function curCircle(){return S.circles[S.imgName]||null;}
@@ -442,6 +444,7 @@ view.addEventListener('pointerdown',e=>{
     pinch={d0:Math.hypot(p1.x-p2.x,p1.y-p2.y)||1,m0:{x:(p1.x+p2.x)/2,y:(p1.y+p2.y)/2},s0:S.v.s,ox0:S.v.ox,oy0:S.v.oy};drag=null;return;}
   if(ptrs.size>2)return;
   const sp={x:e.offsetX,y:e.offsetY};
+  if(S.lp&&inLoupe(sp)){drag={type:'loupe',start:sp,last:sp,moved:false};S.lp.inside=true;S.lp.cur=snapPt(loupeToImage(sp));requestRender();return;}
   drag={type:'clickOrPan',start:sp,last:sp,moved:false};
   if(!S.img)return;
   if(e.button===1||e.button===2){drag.type='pan';return;}
@@ -456,7 +459,9 @@ view.addEventListener('pointerdown',e=>{
 view.addEventListener('pointermove',e=>{
   const sp={x:e.offsetX,y:e.offsetY};
   if(ptrs.has(e.pointerId))ptrs.set(e.pointerId,sp);
-  S.hover=sp;S.hoverType=e.pointerType||'mouse';updateStatus();
+  S.hover=sp;S.hoverType=e.pointerType||'mouse';
+  if(S.lp){S.lp.inside=inLoupe(sp);if(S.lp.inside)S.lp.cur=snapPt(loupeToImage(sp));}
+  updateStatus();
   if(pinch&&ptrs.size===2){const[p1,p2]=[...ptrs.values()];const d=Math.hypot(p1.x-p2.x,p1.y-p2.y);const m={x:(p1.x+p2.x)/2,y:(p1.y+p2.y)/2};
     const s=clamp(pinch.s0*d/pinch.d0,0.02,64);const ix=(pinch.m0.x-pinch.ox0)/pinch.s0,iy=(pinch.m0.y-pinch.oy0)/pinch.s0;
     S.v.s=s;S.v.ox=m.x-ix*s;S.v.oy=m.y-iy*s;updateZoom();requestRender();return;}
@@ -478,7 +483,10 @@ function endPtr(e){
   ptrs.delete(e.pointerId);
   if(pinch){if(ptrs.size<2)pinch=null;drag=null;return;}
   if(drag){
-    if(drag.type==='clickOrPan'&&!drag.moved&&S.img&&e.type==='pointerup')handleClick(toImage(drag.start.x,drag.start.y));
+    if(drag.type==='loupe'){if(e.type==='pointerup'&&S.lp){const p=S.lp.cur;unpinLoupe();handleClick(p);}}
+    else if(drag.type==='clickOrPan'&&!drag.moved&&S.img&&e.type==='pointerup'){
+      const ip=toImage(drag.start.x,drag.start.y);
+      if(pinMode())pinLoupe(ip,drag.start);else handleClick(ip);}
     if(drag.type==='ccreate'){const C=curCircle();if(C&&C.r<3){delete S.circles[S.imgName];updateCalib();}}
     drag=null;
   }
@@ -487,7 +495,9 @@ function endPtr(e){
 view.addEventListener('pointerup',endPtr);
 view.addEventListener('pointercancel',endPtr);
 view.addEventListener('pointerleave',()=>{if(!drag){S.hover=null;updateStatus();requestRender();}});
-view.addEventListener('wheel',e=>{e.preventDefault();if(!S.img)return;const f=Math.exp(-e.deltaY*(e.ctrlKey?0.01:0.0015));zoomAt(e.offsetX,e.offsetY,f);},{passive:false});
+view.addEventListener('wheel',e=>{e.preventDefault();if(!S.img)return;
+  if(S.lp&&inLoupe({x:e.offsetX,y:e.offsetY})){S.loupeMag=clamp(Math.round(S.loupeMag*(e.deltaY<0?1.2:1/1.2)),4,30);$('#loupeMag').value=S.loupeMag;$('#loupeMagVal').textContent=S.loupeMag+'px';requestRender();return;}
+ const f=Math.exp(-e.deltaY*(e.ctrlKey?0.01:0.0015));zoomAt(e.offsetX,e.offsetY,f);},{passive:false});
 
 function snapPt(p){return S.snap?{x:Math.floor(p.x)+0.5,y:Math.floor(p.y)+0.5}:{x:+p.x.toFixed(2),y:+p.y.toFixed(2)};}
 function handleClick(ip){
@@ -503,15 +513,24 @@ function handleClick(ip){
 
 window.addEventListener('keydown',e=>{
   if(e.target.matches('input,textarea'))return;
-  if(e.key==='Escape'){S.pending=[];updateStatus();requestRender();}
+  if(e.key==='Escape'){if(S.lp)unpinLoupe();else S.pending=[];updateStatus();requestRender();}
+  if(S.lp&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){
+    e.preventDefault();const st=e.shiftKey?5:1,c=S.lp.cur;
+    const nx=c.x+(e.key==='ArrowLeft'?-st:e.key==='ArrowRight'?st:0),ny=c.y+(e.key==='ArrowUp'?-st:e.key==='ArrowDown'?st:0);
+    S.lp.cur={x:nx,y:ny};S.lp.inside=true;
+    const half=S.lp.D/2/loupeM();
+    if(Math.abs(nx-S.lp.cx)>half*0.75||Math.abs(ny-S.lp.cy)>half*0.75){S.lp.cx=nx;S.lp.cy=ny;}   // 端に近づいたら中身を寄せる
+    updateStatus();requestRender();}
+  if(S.lp&&e.key==='Enter'){e.preventDefault();const p=S.lp.cur;unpinLoupe();handleClick(p);}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();undo();}
 });
 
 function updateStatus(){
   const el=$('#status');
   if(!S.img){el.textContent='画像が読み込まれていません';return;}
-  if(!S.hover){el.textContent=`${S.imgName}　${S.W}×${S.H} 画素`;return;}
-  const ip=toImage(S.hover.x,S.hover.y);const x=Math.floor(ip.x),y=Math.floor(ip.y);
+  const lpIn=S.lp&&S.lp.inside;
+  if(!S.hover&&!lpIn){el.textContent=`${S.imgName}　${S.W}×${S.H} 画素`;return;}
+  const ip=lpIn?S.lp.cur:toImage(S.hover.x,S.hover.y);const x=Math.floor(ip.x),y=Math.floor(ip.y);
   let t=`画素 (${x}, ${y})`;
   if(x>=0&&y>=0&&x<S.W&&y<S.H){const i=(y*S.W+x)*4,o=S.orig;const Y=0.299*o[i]+0.587*o[i+1]+0.114*o[i+2];
     t+=`　元画像の明るさ ${Y.toFixed(0)}（R${o[i]} G${o[i+1]} B${o[i+2]}）`;}
@@ -543,22 +562,37 @@ function render(){
   drawCircle(c);drawMeas(c);drawPending(c);drawLoupe(c);
 }
 // ---- ルーペ：カーソルの周りを拡大して表示（点を選ぶとき・校正円を合わせるとき） ----
+// 2段階で選ぶ：大まかにクリック → ルーペがその場で止まる → ルーペの中をクリック（または矢印キー＋Enter）で決定
+function loupeOn(){return S.loupe&&S.img&&!pinch&&['measure','circle3','circle'].includes(S.mode);}
+function pinMode(){return S.loupe&&S.loupePin&&(S.mode==='measure'||S.mode==='circle3');}
+function loupeM(){return Math.max(S.loupeMag,S.v.s*2);}                 // 元画像1画素を何pxで描くか
+function loupeD(big){const {w,h}=cssSize();return Math.round(Math.min(big?260:200,w*0.45,h*0.45));}  // ルーペの直径
+function loupePlace(sp,D){                                               // 指の上／カーソルの右下（はみ出すときは反対側）
+  const {w,h}=cssSize(),gap=28;let lx,ly;
+  if(S.hoverType==='touch'){lx=sp.x-D/2;ly=sp.y-D-60;}
+  else{lx=sp.x+gap;ly=sp.y+gap;if(lx+D>w)lx=sp.x-gap-D;if(ly+D>h)ly=sp.y-gap-D;}
+  return {lx:clamp(lx,4,w-D-4),ly:clamp(ly,4,h-D-4)};
+}
+function loupeGeom(){
+  const M=loupeM();
+  if(S.lp){const D=S.lp.D,half=D/2/M;return {D,M,lx:S.lp.lx,ly:S.lp.ly,sx:S.lp.cx-half,sy:S.lp.cy-half,cur:S.lp.cur,useSnap:S.snap,pinned:true};}
+  if(!S.hover)return null;
+  const D=loupeD(false),ip=toImage(S.hover.x,S.hover.y),useSnap=S.snap&&S.mode!=='circle',tp=useSnap?snapPt(ip):ip,half=D/2/M;
+  const {lx,ly}=loupePlace(S.hover,D);
+  return {D,M,lx,ly,sx:tp.x-half,sy:tp.y-half,cur:tp,useSnap,pinned:false};
+}
+function inLoupe(sp){if(!S.lp)return false;const r=S.lp.D/2;return Math.hypot(sp.x-(S.lp.lx+r),sp.y-(S.lp.ly+r))<=r-2;}
+function loupeToImage(sp){const g=loupeGeom();return {x:g.sx+(sp.x-g.lx)/g.M,y:g.sy+(sp.y-g.ly)/g.M};}
+function pinLoupe(ip,sp){
+  const D=loupeD(true),{lx,ly}=loupePlace(sp,D),cur=snapPt(ip);
+  S.lp={cx:cur.x,cy:cur.y,cur,D,lx,ly,inside:false};updateStatus();requestRender();
+}
+function unpinLoupe(){if(S.lp){S.lp=null;requestRender();}}
 function drawLoupe(c){
-  if(!S.loupe||!S.hover||pinch)return;
-  if(!['measure','circle3','circle'].includes(S.mode))return;
+  if(!loupeOn())return;
+  const g=loupeGeom();if(!g)return;
   const {w,h}=cssSize();
-  const D=Math.round(Math.min(200,w*0.42,h*0.42));          // ルーペの直径（画面px）
-  const M=Math.max(S.loupeMag,S.v.s*2);                     // 元画像1画素を何pxで描くか
-  const ip=toImage(S.hover.x,S.hover.y);
-  const useSnap=S.snap&&S.mode!=='circle';
-  const tp=useSnap?snapPt(ip):ip;                           // クリックしたら選ばれる点
-  const half=D/2/M, sx=tp.x-half, sy=tp.y-half;             // ルーペに映す範囲（元画像の座標）
-  // 置き場所：指で操作中は指の上、マウスは右下（はみ出すときは反対側）
-  const gap=28;
-  let lx,ly;
-  if(S.hoverType==='touch'){lx=S.hover.x-D/2;ly=S.hover.y-D-60;}
-  else{lx=S.hover.x+gap;ly=S.hover.y+gap;if(lx+D>w)lx=S.hover.x-gap-D;if(ly+D>h)ly=S.hover.y-gap-D;}
-  lx=clamp(lx,4,w-D-4);ly=clamp(ly,4,h-D-4);
+  const {D,M,lx,ly,sx,sy,useSnap}=g,tp=g.cur;
   const L=(x,y)=>({x:lx+(x-sx)*M,y:ly+(y-sy)*M});
   const cxl=lx+D/2,cyl=ly+D/2;
   c.save();
@@ -599,13 +633,19 @@ function drawLoupe(c){
   if(useSnap){const px=L(Math.floor(tp.x),Math.floor(tp.y));
     c.strokeStyle='#ffd65a';c.lineWidth=2;c.strokeRect(px.x,px.y,M,M);}
   c.strokeStyle='rgba(255,90,90,.95)';c.lineWidth=1.5;c.beginPath();
-  const g=Math.max(6,M*0.7);
-  c.moveTo(q.x-D,q.y);c.lineTo(q.x-g,q.y);c.moveTo(q.x+g,q.y);c.lineTo(q.x+D,q.y);
-  c.moveTo(q.x,q.y-D);c.lineTo(q.x,q.y-g);c.moveTo(q.x,q.y+g);c.lineTo(q.x,q.y+D);c.stroke();
+  const gp=Math.max(6,M*0.7);
+  c.moveTo(q.x-D,q.y);c.lineTo(q.x-gp,q.y);c.moveTo(q.x+gp,q.y);c.lineTo(q.x+D,q.y);
+  c.moveTo(q.x,q.y-D);c.lineTo(q.x,q.y-gp);c.moveTo(q.x,q.y+gp);c.lineTo(q.x,q.y+D);c.stroke();
   c.restore();
   // 枠と倍率の表示
-  c.beginPath();c.arc(cxl,cyl,D/2,0,Math.PI*2);c.lineWidth=3;c.strokeStyle='#5cc8ff';c.stroke();
-  txt(c,`ルーペ 1画素＝${Math.round(M)}px`,cxl-48,(ly+D+18<h)?ly+D+14:ly-6,'#5cc8ff');
+  const col=g.pinned?'#ffd65a':'#5cc8ff';
+  if(g.pinned){const a=toScreen(S.lp.cx,S.lp.cy);   // 本体の画面上で、ルーペが映している場所
+    c.save();c.setLineDash([3,3]);c.strokeStyle='rgba(255,214,90,.8)';c.lineWidth=1.5;const dd=Math.hypot(a.x-cxl,a.y-cyl)||1;if(dd>D/2){c.beginPath();c.moveTo(a.x,a.y);c.lineTo(cxl+(a.x-cxl)/dd*D/2,cyl+(a.y-cyl)/dd*D/2);c.stroke();}c.restore();
+    ring(c,a,col,7);}
+  c.beginPath();c.arc(cxl,cyl,D/2,0,Math.PI*2);c.lineWidth=3;c.strokeStyle=col;c.stroke();
+  const lab=g.pinned?`ルーペの中をクリックで決定　1画素＝${Math.round(M)}px`:`ルーペ 1画素＝${Math.round(M)}px`;
+  c.font='12px system-ui,sans-serif';const tw=c.measureText(lab).width;
+  txt(c,lab,clamp(cxl-tw/2,4,w-tw-4),(ly+D+18<h)?ly+D+14:ly-6,col);
 }
 function drawGrid(c){
   const s=S.v.s,{w,h}=cssSize();
@@ -637,7 +677,8 @@ function drawMeas(c){
 function drawPending(c){
   if(S.mode!=='measure'||S.pending.length!==1)return;
   const a=toScreen(S.pending[0].x,S.pending[0].y);ring(c,a,'#ffb347');
-  if(S.hover){const p=snapPt(toImage(S.hover.x,S.hover.y)),b=toScreen(p.x,p.y);
+  const hp=(S.lp&&S.lp.inside)?S.lp.cur:(S.hover?snapPt(toImage(S.hover.x,S.hover.y)):null);
+  if(hp){const p=hp,b=toScreen(p.x,p.y);
     c.save();c.setLineDash([4,4]);c.strokeStyle='#ffd65a';c.lineWidth=1.5;c.beginPath();c.moveTo(a.x,a.y);c.lineTo(b.x,b.y);c.stroke();c.restore();
     const px=Math.hypot(p.x-S.pending[0].x,p.y-S.pending[0].y);txt(c,`${px.toFixed(1)} 画素`,b.x+10,b.y+16,'#ffd65a');}
 }
