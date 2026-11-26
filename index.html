@@ -117,6 +117,9 @@ ol{padding-left:20px;margin:6px 0}
       <label class="chk"><input type="checkbox" id="optSmooth">なめらか表示（補間あり）</label>
       <label class="chk"><input type="checkbox" id="optGrid" checked>画素の格子を表示（8倍以上）</label>
       <label class="chk"><input type="checkbox" id="optSnap" checked>クリックを画素の中心に合わせる</label>
+      <label class="chk"><input type="checkbox" id="optLoupe" checked>ルーペを表示（点を選ぶとき・校正円）</label>
+      <div class="row"><span class="k">ルーペの倍率（1画素の大きさ）</span><span class="v" id="loupeMagVal">12px</span></div>
+      <input type="range" id="loupeMag" min="4" max="30" step="1" value="12">
     </fieldset>
 
     <fieldset>
@@ -311,7 +314,7 @@ document.querySelectorAll('.tab').forEach(btn=>btn.addEventListener('click',()=>
 const S={
   img:null,imgName:'',W:0,H:0,orig:null,proc:null,procCtx:null,procData:null,
   v:{s:1,ox:0,oy:0},
-  smooth:false,grid:true,snap:true,
+  smooth:false,grid:true,snap:true,loupe:true,loupeMag:12,hoverType:'mouse',
   adj:{black:0,white:255,gamma:1},
   mode:'measure',pending:[],hover:null,
   circles:{},moonD:3474.8,
@@ -387,7 +390,9 @@ $('#adjReset').onclick=()=>{S.adj={black:0,white:255,gamma:1};syncAdjUI();applyA
 // ---- options ----
 $('#optSmooth').onchange=e=>{S.smooth=e.target.checked;requestRender();};
 $('#optGrid').onchange=e=>{S.grid=e.target.checked;requestRender();};
-$('#optSnap').onchange=e=>{S.snap=e.target.checked;};
+$('#optSnap').onchange=e=>{S.snap=e.target.checked;requestRender();};
+$('#optLoupe').onchange=e=>{S.loupe=e.target.checked;requestRender();};
+$('#loupeMag').addEventListener('input',e=>{S.loupeMag=+e.target.value;$('#loupeMagVal').textContent=S.loupeMag+'px';requestRender();});
 $('#showMeas').onchange=e=>{S.showMeas=e.target.checked;requestRender();};
 
 // ---- modes ----
@@ -451,7 +456,7 @@ view.addEventListener('pointerdown',e=>{
 view.addEventListener('pointermove',e=>{
   const sp={x:e.offsetX,y:e.offsetY};
   if(ptrs.has(e.pointerId))ptrs.set(e.pointerId,sp);
-  S.hover=sp;updateStatus();
+  S.hover=sp;S.hoverType=e.pointerType||'mouse';updateStatus();
   if(pinch&&ptrs.size===2){const[p1,p2]=[...ptrs.values()];const d=Math.hypot(p1.x-p2.x,p1.y-p2.y);const m={x:(p1.x+p2.x)/2,y:(p1.y+p2.y)/2};
     const s=clamp(pinch.s0*d/pinch.d0,0.02,64);const ix=(pinch.m0.x-pinch.ox0)/pinch.s0,iy=(pinch.m0.y-pinch.oy0)/pinch.s0;
     S.v.s=s;S.v.ox=m.x-ix*s;S.v.oy=m.y-iy*s;updateZoom();requestRender();return;}
@@ -535,7 +540,72 @@ function render(){
     c.drawImage(O.img,-O.img.width/2,-O.img.height/2);c.restore();}
   c.setTransform(dpr,0,0,dpr,0,0);
   if(S.grid&&S.v.s>=8)drawGrid(c);
-  drawCircle(c);drawMeas(c);drawPending(c);
+  drawCircle(c);drawMeas(c);drawPending(c);drawLoupe(c);
+}
+// ---- ルーペ：カーソルの周りを拡大して表示（点を選ぶとき・校正円を合わせるとき） ----
+function drawLoupe(c){
+  if(!S.loupe||!S.hover||pinch)return;
+  if(!['measure','circle3','circle'].includes(S.mode))return;
+  const {w,h}=cssSize();
+  const D=Math.round(Math.min(200,w*0.42,h*0.42));          // ルーペの直径（画面px）
+  const M=Math.max(S.loupeMag,S.v.s*2);                     // 元画像1画素を何pxで描くか
+  const ip=toImage(S.hover.x,S.hover.y);
+  const useSnap=S.snap&&S.mode!=='circle';
+  const tp=useSnap?snapPt(ip):ip;                           // クリックしたら選ばれる点
+  const half=D/2/M, sx=tp.x-half, sy=tp.y-half;             // ルーペに映す範囲（元画像の座標）
+  // 置き場所：指で操作中は指の上、マウスは右下（はみ出すときは反対側）
+  const gap=28;
+  let lx,ly;
+  if(S.hoverType==='touch'){lx=S.hover.x-D/2;ly=S.hover.y-D-60;}
+  else{lx=S.hover.x+gap;ly=S.hover.y+gap;if(lx+D>w)lx=S.hover.x-gap-D;if(ly+D>h)ly=S.hover.y-gap-D;}
+  lx=clamp(lx,4,w-D-4);ly=clamp(ly,4,h-D-4);
+  const L=(x,y)=>({x:lx+(x-sx)*M,y:ly+(y-sy)*M});
+  const cxl=lx+D/2,cyl=ly+D/2;
+  c.save();
+  c.beginPath();c.arc(cxl,cyl,D/2,0,Math.PI*2);c.clip();
+  c.fillStyle='#000';c.fillRect(lx,ly,D,D);
+  // 画像（補間なし）
+  const sx0=Math.max(0,Math.floor(sx)),sy0=Math.max(0,Math.floor(sy));
+  const sx1=Math.min(S.W,Math.ceil(sx+D/M)),sy1=Math.min(S.H,Math.ceil(sy+D/M));
+  if(sx1>sx0&&sy1>sy0){
+    c.imageSmoothingEnabled=false;
+    const p0=L(sx0,sy0);
+    c.drawImage(S.proc,sx0,sy0,sx1-sx0,sy1-sy0,p0.x,p0.y,(sx1-sx0)*M,(sy1-sy0)*M);
+  }
+  // 画素の格子
+  if(M>=6){
+    c.beginPath();
+    for(let x=sx0;x<=sx1;x++){const p=L(x,0);c.moveTo(p.x,ly);c.lineTo(p.x,ly+D);}
+    for(let y=sy0;y<=sy1;y++){const p=L(0,y);c.moveTo(lx,p.y);c.lineTo(lx+D,p.y);}
+    c.strokeStyle='rgba(255,255,255,.12)';c.lineWidth=1;c.stroke();
+  }
+  // 校正円
+  const C=curCircle();
+  if(C&&C.r>0){const cc=L(C.cx,C.cy);
+    c.save();c.setLineDash([6,4]);c.strokeStyle='#5cc8ff';c.lineWidth=2;c.beginPath();c.arc(cc.x,cc.y,C.r*M,0,Math.PI*2);c.stroke();c.restore();
+    if(C.pts)C.pts.forEach(p=>ring(c,L(p.x,p.y),'#ff7ce0',6));}
+  if(S.mode==='circle3')S.pending.forEach(p=>ring(c,L(p.x,p.y),'#ff7ce0',6));
+  // これまでの測定線
+  if(S.showMeas)for(const m of S.meas){if(m.image!==S.imgName)continue;
+    const a=L(m.x1,m.y1),b=L(m.x2,m.y2);
+    c.strokeStyle='rgba(255,214,90,.9)';c.lineWidth=2;c.beginPath();c.moveTo(a.x,a.y);c.lineTo(b.x,b.y);c.stroke();
+    ring(c,a,'#ffb347',6);ring(c,b,'#5cc8ff',6);}
+  // 測定中の1点目と、そこからの線
+  if(S.mode==='measure'&&S.pending.length===1){const a=L(S.pending[0].x,S.pending[0].y),b=L(tp.x,tp.y);
+    ring(c,a,'#ffb347',6);
+    c.save();c.setLineDash([5,4]);c.strokeStyle='#ffd65a';c.lineWidth=2;c.beginPath();c.moveTo(a.x,a.y);c.lineTo(b.x,b.y);c.stroke();c.restore();}
+  // 選ばれる画素の枠と十字線
+  const q=L(tp.x,tp.y);
+  if(useSnap){const px=L(Math.floor(tp.x),Math.floor(tp.y));
+    c.strokeStyle='#ffd65a';c.lineWidth=2;c.strokeRect(px.x,px.y,M,M);}
+  c.strokeStyle='rgba(255,90,90,.95)';c.lineWidth=1.5;c.beginPath();
+  const g=Math.max(6,M*0.7);
+  c.moveTo(q.x-D,q.y);c.lineTo(q.x-g,q.y);c.moveTo(q.x+g,q.y);c.lineTo(q.x+D,q.y);
+  c.moveTo(q.x,q.y-D);c.lineTo(q.x,q.y-g);c.moveTo(q.x,q.y+g);c.lineTo(q.x,q.y+D);c.stroke();
+  c.restore();
+  // 枠と倍率の表示
+  c.beginPath();c.arc(cxl,cyl,D/2,0,Math.PI*2);c.lineWidth=3;c.strokeStyle='#5cc8ff';c.stroke();
+  txt(c,`ルーペ 1画素＝${Math.round(M)}px`,cxl-48,(ly+D+18<h)?ly+D+14:ly-6,'#5cc8ff');
 }
 function drawGrid(c){
   const s=S.v.s,{w,h}=cssSize();
